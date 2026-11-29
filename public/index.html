@@ -469,6 +469,24 @@ body.touch .seedgrid, body.touch .vsbox, body.touch #collection .grid, body.touc
 body.touch .card .key { display: none; }
 body.touch #hud .bar.compact .card canvas { left: 7px; }
 body.touch #hud.versus .bar.compact #cards { max-width: 880px; }
+/* ---- cloud save ---- */
+#cloud { z-index: 40; }
+.cloudbox { width: 640px; gap: 10px; }
+.cloudbox .stat { font-weight: 800; font-size: 16px; color: #4a5576; } .cloudbox .stat.small { font-size: 14px; }
+.cloudbox .row { flex-wrap: wrap; }
+.cloudbox .vsin { width: 100%; font-size: 20px; padding: 8px 14px; }
+.csec { background: #fff8e8; border: 3px solid var(--ink); border-radius: 16px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.csec h3 { margin: 0; font-size: 20px; }
+.ccode { width: 100%; height: 120px; font: 700 12px monospace; border: 3px solid var(--ink); border-radius: 12px; padding: 8px; resize: none; word-break: break-all; user-select: text; -webkit-user-select: text; background: #fffdf6; }
+.cchoice { display: flex; gap: 12px; }
+.copt { flex: 1; background: #fff8e8; border: 3px solid var(--ink); border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 6px; align-items: center; position: relative; }
+.copt b { font-size: 18px; } .copt span { font-weight: 800; font-size: 14px; color: #4a5576; } .copt small { font-weight: 800; color: #7a5a2a; }
+.copt i { position: absolute; top: -12px; right: 10px; background: #5fcf4f; color: #fff; font-style: normal; font-weight: 900; font-size: 12px; padding: 2px 8px; border-radius: 8px; border: 2px solid var(--ink); }
+.cloudbox { padding: 14px 26px 18px; gap: 8px; max-height: 700px; overflow-y: auto; }
+.cloudbox .title { font-size: 36px !important; margin: 0; }
+.cloudbox .vsin { padding: 6px 12px; font-size: 18px; }
+.cloudbox .vserr { min-height: 0; }
+.cloudbox .csec .btn:not(.small) { font-size: 20px; padding: 8px 18px; }
 </style></head><body>
 <div id="wrap"><div id="stage">
   <canvas id="cv" width="1280" height="720"></canvas>
@@ -620,6 +638,7 @@ body.touch #hud.versus .bar.compact #cards { max-width: 880px; }
     </div>
   </div>
 
+  <div id="cloud" class="overlay"><div class="dialog panel cloudbox" id="cloudBox"></div></div>
   <div id="result" class="overlay">
     <div class="dialog panel result" id="resultBox"></div>
   </div>
@@ -5276,7 +5295,7 @@ const Save = {
     if ((this.data.levels[20] || {}).done && !this.data.unlocked.includes('lily')) this.data.unlocked.push('lily');
     Missions.ensure();
   },
-  save() { if (typeof Game !== 'undefined' && Game.active && (Game.mode === 'sandbox' || Game.mode === 'versus')) return; try { localStorage.setItem(this.key, JSON.stringify(this.data)); } catch (e) { /* storage unavailable */ } },
+  save() { if (typeof Game !== 'undefined' && Game.active && (Game.mode === 'sandbox' || Game.mode === 'versus')) return; if (this._sandbox) return; this.data.savedAt = Date.now(); try { localStorage.setItem(this.key, JSON.stringify(this.data)); } catch (e) { /* storage unavailable */ } if (typeof Cloud !== 'undefined') Cloud.queue(); },
   reset() { this.data = this.defaults(); Missions.ensure(); this.save(); },
   owns(type) { return this.data.unlocked.includes(type); },
   unlock(type) { if (!this.owns(type)) { this.data.unlocked.push(type); this.save(); return true; } return false; },
@@ -7624,7 +7643,7 @@ const Versus = {
       const go = async reg => {
         const u = $('vsUser').value.trim(), p = $('vsPass').value;
         $('vsErr').textContent = reg ? 'Creating account...' : 'Logging in...';
-        try { const r = await Net.api(reg ? '/api/register' : '/api/login', { username: u, password: p }); Net.setToken(r.token); Net.user = r.user; Sfx.play('unlock'); Net.connect(); this.renderHome(); }
+        try { const r = await Net.api(reg ? '/api/register' : '/api/login', { username: u, password: p }); Net.setToken(r.token); Net.user = r.user; Sfx.play('unlock'); Net.connect(); this.renderHome(); Cloud.sync(true); }
         catch (e) { Sfx.play('error'); $('vsErr').textContent = e.message; }
       };
       $('vsLogin').onclick = () => { Sfx.play('click'); go(false); };
@@ -7667,7 +7686,7 @@ const Versus = {
       $('vsCode').oninput = e => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); };
       $('vsCode').onkeydown = e => { if (e.key === 'Enter') join(); };
       $('vsBoard').onclick = () => { Sfx.play('click'); this.renderBoard(); };
-      $('vsOut').onclick = async () => { Sfx.play('click'); try { await Net.api('/api/logout', {}); } catch (e) { } Net.close(); Net.setToken(null); Net.user = null; this.room = null; this.renderAuth(); };
+      $('vsOut').onclick = async () => { Sfx.play('click'); Cloud.flush(); try { await Net.api('/api/logout', {}); } catch (e) { } Net.close(); Net.setToken(null); Net.user = null; this.room = null; this.renderAuth(); };
     });
   },
   async renderBoard() {
@@ -8175,6 +8194,160 @@ const Touch = {
 window.addEventListener('load', () => {
   if (!Net.online() || !Net.token) return;
   Net.api('/api/me').then(r => { Net.user = r.user; Net.connect(); }).catch(e => { if (e.status === 401) Net.setToken(null); });
+});
+
+/* ===================== CLOUD SAVE + SAVE CODES ===================== */
+const Cloud = {
+  timer: null, busy: false, lastOk: 0, err: '', asked: false,
+  on() { return Net.online() && !!Net.token; },
+  synced(v) { const k = 'wvv_cloud_synced_' + (Net.user ? Net.user.id : 0); try { if (v !== undefined) localStorage.setItem(k, String(v)); return Number(localStorage.getItem(k) || 0); } catch (e) { return 0; } },
+  payload() { const d = { ...Save.data }; delete d.settings; return d; },       // settings stay per device
+  hasProgress(d) { return !!d && ((d.maxLevel || 1) > 1 || (d.coins || 0) > 0 || (d.unlocked || []).length > 1 || (d.packsOpened || 0) > 0); },
+  summary(d) { const done = Object.values(d.levels || {}).filter(x => x && x.done).length; return `${done} level${done === 1 ? '' : 's'} beaten &bull; ${(d.coins || 0).toLocaleString()} coins &bull; ${(d.unlocked || []).length} defenders`; },
+  when(t) { if (!t) return 'never'; const s = (Date.now() - t) / 1000; return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : new Date(t).toLocaleDateString(); },
+  line() { if (!Net.online()) return 'Use a save code to move progress to your Render link.'; if (!this.on()) return 'Log in to keep your progress safe online.'; return this.err ? this.err : `Saved online as ${esc(Net.user ? Net.user.name : '...')} &bull; ${this.when(this.lastOk)}`; },
+  refreshLine() { const l = $('cloudLine'); if (l) l.innerHTML = this.line(); if ($('cloud').classList.contains('on') && this.view === 'main') this.render(); },
+  queue() { if (!this.on() || this.timer || Save._sandbox) return; this.timer = setTimeout(() => { this.timer = null; this.push(); }, 5000); },
+  async push() {
+    if (!this.on() || Save._sandbox) return false;
+    if (this.busy) { this.queue(); return false; }
+    this.busy = true;
+    try { const at = Save.data.savedAt || Date.now(); await Net.api('/api/save', { data: JSON.stringify(this.payload()), savedAt: at }); this.lastOk = Date.now(); this.err = ''; this.synced(at); }
+    catch (e) { this.err = 'Cloud save failed: ' + e.message; if (e.status === 401) { Net.setToken(null); Net.user = null; } }
+    this.busy = false; this.refreshLine();
+    return !this.err;
+  },
+  flush() { // the tab is closing: send any pending save right away
+    if (!this.timer || !this.on()) return;
+    clearTimeout(this.timer); this.timer = null;
+    try { fetch('/api/save', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + Net.token }, body: JSON.stringify({ data: JSON.stringify(this.payload()), savedAt: Save.data.savedAt || Date.now() }) }); } catch (e) { }
+  },
+  apply(d) {  // replace progress with another save, keeping this device's settings
+    const keep = { ...Save.data.settings };
+    d = { ...d }; delete d.settings;
+    try { localStorage.setItem(Save.key, JSON.stringify(d)); } catch (e) { }
+    Save.load(); Save.data.settings = keep; Save.data.savedAt = d.savedAt || Date.now();
+    try { localStorage.setItem(Save.key, JSON.stringify(Save.data)); } catch (e) { }
+    UI.refreshCoins(true); if (UI.screen === 'menu') UI.refreshMenu();
+  },
+  // after logging in (or opening the game while logged in): line up this device with the cloud
+  async sync(fromLogin) {
+    if (!this.on() || Save._sandbox) return;
+    let c;
+    try { const r = await Net.api('/api/save'); c = r.save; } catch (e) { this.err = 'Could not reach cloud save.'; this.refreshLine(); return; }
+    if (!c) { await this.push(); if (fromLogin) UI.toast('Your progress is now saved to the cloud!'); return; }
+    let cd; try { cd = JSON.parse(c.data); } catch (e) { await this.push(); return; }
+    const L = Save.data;
+    const last = this.synced();
+    if (c.savedAt === L.savedAt) { this.lastOk = Date.now(); this.synced(c.savedAt); this.refreshLine(); return; }
+    if (!this.hasProgress(L) || (last && L.savedAt === last)) { this.apply({ ...cd, savedAt: c.savedAt }); this.synced(c.savedAt); this.lastOk = Date.now(); if (fromLogin || this.hasProgress(cd)) UI.toast('Cloud save loaded!'); this.refreshLine(); return; }
+    if (!this.hasProgress(cd) || (last && c.savedAt === last)) { await this.push(); return; }
+    // both have progress and they differ: let the player choose
+    this.choose(cd, c.savedAt);
+  },
+  choose(cd, cAt) {
+    if (Game.active && UI.screen === 'hud') { setTimeout(() => this.choose(cd, cAt), 3000); return; }  // wait until out of a battle
+    this.view = 'choose';
+    const L = Save.data, newer = cAt > (L.savedAt || 0) ? 'cloud' : 'here';
+    this.show(`<div class="title" style="font-size:40px">Which save?</div>
+      <div class="stat">This account's cloud save and this device have different progress.</div>
+      <div class="cchoice">
+        <div class="copt"><b>CLOUD SAVE</b>${newer === 'cloud' ? '<i>newer</i>' : ''}<span>${this.summary(cd)}</span><small>saved ${this.when(cAt)}</small><button class="btn green" id="cUseCloud">USE THIS</button></div>
+        <div class="copt"><b>THIS DEVICE</b>${newer === 'here' ? '<i>newer</i>' : ''}<span>${this.summary(L)}</span><small>saved ${this.when(L.savedAt)}</small><button class="btn gold" id="cUseHere">USE THIS</button></div>
+      </div>
+      <div class="stat small">The save you don't pick is replaced.</div>`, () => {
+      $('cUseCloud').onclick = () => { Sfx.play('click'); this.apply({ ...cd, savedAt: cAt }); this.synced(cAt); this.lastOk = Date.now(); this.close(); UI.toast('Cloud save loaded!'); };
+      $('cUseHere').onclick = async () => { Sfx.play('click'); Save.save(); await this.push(); this.close(); UI.toast('This device\'s progress is now in the cloud.'); };
+    });
+  },
+  show(html, after) { $('cloudBox').innerHTML = html; $('cloud').classList.add('on'); if (after) after(); },
+  close() { $('cloud').classList.remove('on'); this.view = null; const l = $('cloudLine'); if (l) l.innerHTML = this.line(); },
+  open() { this.view = 'main'; this.render(); },
+  render() {
+    let cloud;
+    if (!Net.online()) cloud = `<div class="stat">Cloud save works when you play from your Render link. To move this progress there, copy a save code here and enter it on the Render version.</div>`;
+    else if (!this.on()) cloud = `<div class="stat">Log in with your Versus account (or make one) and your progress saves online. Log in on any device to keep playing.</div>
+      <input class="vsin" id="cUser" maxlength="16" placeholder="Username" autocomplete="username" autocapitalize="off" spellcheck="false">
+      <input class="vsin" id="cPass" type="password" maxlength="72" placeholder="Password" autocomplete="current-password">
+      <div class="vserr" id="cErr"></div>
+      <div class="row"><button class="btn green" id="cLogin">LOG IN</button><button class="btn gold" id="cReg">CREATE ACCOUNT</button></div>`;
+    else cloud = `<div class="stat">Logged in as <b>${esc(Net.user ? Net.user.name : '...')}</b>. Progress saves online automatically.</div>
+      <div class="stat small" id="cStat">${this.err ? esc(this.err) : 'Last cloud save: ' + this.when(this.lastOk)}</div>
+      <div class="row"><button class="btn small green" id="cNow">SAVE NOW</button><button class="btn small gold" id="cPull">LOAD CLOUD SAVE</button><button class="btn small red" id="cOut">LOG OUT</button></div>`;
+    this.show(`<div class="title" style="font-size:42px">Save &amp; Cloud</div>
+      <div class="csec"><h3>Cloud save</h3>${cloud}</div>
+      <div class="csec"><h3>Save code</h3><div class="stat small">Copy a code here, then enter it on another copy of the game (the offline file or the Render link) to move your progress.</div>
+        <div class="row"><button class="btn small" id="cCopy">COPY SAVE CODE</button><button class="btn small" id="cEnter">ENTER SAVE CODE</button></div></div>
+      <div class="row"><button class="btn small red" id="cClose">CLOSE</button></div>`, () => {
+      $('cClose').onclick = () => { Sfx.play('click'); this.close(); };
+      $('cCopy').onclick = () => { Sfx.play('click'); this.exportView(); };
+      $('cEnter').onclick = () => { Sfx.play('click'); this.importView(); };
+      const go = async reg => {
+        $('cErr').textContent = reg ? 'Creating account...' : 'Logging in...';
+        try { const r = await Net.api(reg ? '/api/register' : '/api/login', { username: $('cUser').value.trim(), password: $('cPass').value }); Net.setToken(r.token); Net.user = r.user; Sfx.play('unlock'); Net.connect(); this.render(); this.sync(true); }
+        catch (e) { Sfx.play('error'); $('cErr').textContent = e.message; }
+      };
+      if ($('cLogin')) { $('cLogin').onclick = () => { Sfx.play('click'); go(false); }; $('cReg').onclick = () => { Sfx.play('click'); go(true); }; $('cPass').onkeydown = e => { if (e.key === 'Enter') go(false); }; }
+      if ($('cNow')) {
+        $('cNow').onclick = async () => { Sfx.play('click'); $('cStat').textContent = 'Saving...'; Save.save(); clearTimeout(this.timer); this.timer = null; const ok = await this.push(); if (ok) UI.toast('Saved to the cloud!'); };
+        $('cPull').onclick = async () => { Sfx.play('click'); $('cStat').textContent = 'Loading...'; try { const r = await Net.api('/api/save'); if (!r.save) { $('cStat').textContent = 'No cloud save yet. Press SAVE NOW to make one.'; return; } this.choose(JSON.parse(r.save.data), r.save.savedAt); } catch (e) { $('cStat').textContent = e.message; } };
+        $('cOut').onclick = async () => { Sfx.play('click'); this.flush(); try { await Net.api('/api/logout', {}); } catch (e) { } Net.close(); Net.setToken(null); Net.user = null; Versus.room = null; this.render(); UI.toast('Logged out. Progress still saves on this device.'); };
+      }
+    });
+  },
+  encode(d) { return 'WVV1-' + btoa(unescape(encodeURIComponent(JSON.stringify(d)))); },
+  decode(code) {
+    code = String(code || '').replace(/\s+/g, '');
+    if (!code.startsWith('WVV1-')) throw new Error('That is not a Water vs. Virus save code.');
+    let d; try { d = JSON.parse(decodeURIComponent(escape(atob(code.slice(5))))); } catch (e) { throw new Error('That save code is damaged. Make sure you copied all of it.'); }
+    if (!d || !Array.isArray(d.unlocked) || typeof d.maxLevel !== 'number') throw new Error('That save code is damaged. Make sure you copied all of it.');
+    return d;
+  },
+  exportView() {
+    this.view = 'export';
+    const code = this.encode(this.payload());
+    this.show(`<div class="title" style="font-size:40px">Your save code</div>
+      <div class="stat small">${this.summary(Save.data)}</div>
+      <textarea class="ccode" id="cCode" readonly>${code}</textarea>
+      <div class="stat small" id="cMsg">Copy all of it, then use ENTER SAVE CODE in the other copy of the game.</div>
+      <div class="row"><button class="btn green" id="cDoCopy">COPY</button><button class="btn small" id="cBack">BACK</button></div>`, () => {
+      const ta = $('cCode'); ta.focus(); ta.select();
+      $('cDoCopy').onclick = async () => {
+        Sfx.play('click'); ta.select();
+        let ok = false; try { await navigator.clipboard.writeText(code); ok = true; } catch (e) { try { ok = document.execCommand('copy'); } catch (e2) { } }
+        $('cMsg').textContent = ok ? 'Copied! Now open the other copy of the game: Settings > Cloud Save > Enter save code.' : 'Your browser blocked copying. Select the text above and copy it yourself (Ctrl+C).';
+      };
+      $('cBack').onclick = () => { Sfx.play('click'); this.open(); };
+    });
+  },
+  importView() {
+    this.view = 'import';
+    this.show(`<div class="title" style="font-size:40px">Enter a save code</div>
+      <div class="stat small">Paste a code from the other copy of the game. <b>This replaces the progress on this copy.</b></div>
+      <textarea class="ccode" id="cCode" placeholder="WVV1-..."></textarea>
+      <div class="vserr" id="cErr"></div>
+      <div class="row"><button class="btn green" id="cLoad">LOAD SAVE</button><button class="btn small" id="cBack">BACK</button></div>`, () => {
+      $('cCode').focus();
+      $('cLoad').onclick = async () => {
+        let d; try { d = this.decode($('cCode').value); } catch (e) { Sfx.play('error'); $('cErr').textContent = e.message; return; }
+        const b = $('cLoad');
+        if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = 'TAP AGAIN TO REPLACE'; $('cErr').innerHTML = `<span style="color:#1d2547">Code has: ${this.summary(d)}</span>`; return; }
+        this.apply(d); Save.save(); if (this.on()) await this.push();
+        Sfx.play('unlock'); this.close(); UI.toast('Save loaded! Welcome back.');
+      };
+      $('cBack').onclick = () => { Sfx.play('click'); this.open(); };
+    });
+  }
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden) Cloud.flush(); });
+window.addEventListener('pagehide', () => Cloud.flush());
+// logged-in players line up with their cloud save each time the game opens
+window.addEventListener('load', () => {
+  if (!Net.online()) return;
+  setTimeout(() => {
+    if (Net.token) Cloud.sync(false);
+    else if (Cloud.hasProgress(Save.data) || !localStorage.getItem('wvv_cloud_hint')) { try { localStorage.setItem('wvv_cloud_hint', '1'); } catch (e) { } setTimeout(() => UI.toast('Tip: log in from Settings > Cloud Save so your progress is never lost.', 5000), 2500); }
+  }, 800);
 });
 /* ===== ui.js ===== */
 /* =========================================================
@@ -8849,13 +9022,15 @@ const UI = {
       <div class="setrow"><span>Screen shake</span><div class="toggle ${s.shake ? 'on' : ''}" data-t="shake"></div></div>
       <div class="setrow"><span>Fast graphics<br><small style="font-size:12px;color:#6a5a3a">Less lag: no skin textures, fewer particles</small></span><div class="toggle ${s.fast ? 'on' : ''}" data-t="fast"></div></div>
       <div class="setrow"><span>Tutorial tips</span><div class="toggle ${s.tips ? 'on' : ''}" data-t="tips"></div></div>
+      <div class="setrow"><span>Cloud save &amp; save codes<br><small style="font-size:12px;color:#6a5a3a" id="cloudLine">${Cloud.line()}</small></span><button class="btn small gold" id="cloudBtn">CLOUD SAVE</button></div>
       <div class="setrow"><span>Save data</span><button class="btn small red" id="resetBtn">RESET PROGRESS</button></div>
-      <p style="font-weight:800;color:#6a5a3a;font-size:14px;margin:18px 0 0;text-align:center">Water vs. Virus &bull; 4 original tracks synthesized live in your browser.<br>Progress saves automatically.</p>`}`;
+      <p style="font-weight:800;color:#6a5a3a;font-size:14px;margin:18px 0 0;text-align:center">Water vs. Virus &bull; 4 original tracks synthesized live in your browser.<br>Progress saves automatically on this device${Net.online() ? ', and to the cloud when you log in' : ''}.</p>`}`;
     for (const r of el.querySelectorAll('input[type=range]')) {
       const upd = () => { r.style.setProperty('--p', r.value + '%'); s[r.dataset.k] = r.value / 100; Audio.applyVolumes(); Save.save(); };
       upd(); r.oninput = upd; r.onchange = () => { if (r.dataset.k === 'sfx') Sfx.play('collect'); };
     }
     for (const t of el.querySelectorAll('.toggle')) t.onclick = () => { Sfx.play('click'); s[t.dataset.t] = !s[t.dataset.t]; t.classList.toggle('on', s[t.dataset.t]); Save.save(); };
+    const cb = el.querySelector('#cloudBtn'); if (cb) cb.onclick = () => { Sfx.play('click'); Cloud.open(); };
     const rb = el.querySelector('#resetBtn');
     if (rb) rb.onclick = () => {
       Sfx.play('click');
