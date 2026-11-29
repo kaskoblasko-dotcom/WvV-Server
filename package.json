@@ -1,0 +1,9 @@
+{
+  "name": "wvv-versus",
+  "version": "1.0.0",
+  "description": "Water vs. Virus: the full game plus online Versus (room codes, accounts, Defender and Virus ratings).",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "pg": "^8.12.0", "ws": "^8.18.0" }
+}
