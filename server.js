@@ -45,6 +45,11 @@ async function migrate() {
     def_delta INT NOT NULL, vir_delta INT NOT NULL,
     map TEXT,
     at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await db.query(`CREATE TABLE IF NOT EXISTS vs_saves (
+    user_id INT PRIMARY KEY REFERENCES vs_users(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    saved_at BIGINT NOT NULL DEFAULT 0,
+    updated TIMESTAMPTZ NOT NULL DEFAULT now())`);
   await db.query(`CREATE INDEX IF NOT EXISTS vs_users_def ON vs_users(def_rating DESC)`);
   await db.query(`CREATE INDEX IF NOT EXISTS vs_users_vir ON vs_users(vir_rating DESC)`);
 }
@@ -94,6 +99,21 @@ const routes = {
   },
   'POST /api/logout': async (body, user, token) => { await db.query('DELETE FROM vs_sessions WHERE token = $1', [token]); return { ok: true }; },
   'GET /api/me': async (body, user) => { if (!user) throw new Fail('Please log in again.', 401); return { user: publicUser(user) }; },
+  // cloud save for the single-player game
+  'GET /api/save': async (body, user) => {
+    if (!user) throw new Fail('Please log in again.', 401);
+    const r = await db.query('SELECT data, saved_at FROM vs_saves WHERE user_id = $1', [user.id]);
+    return { save: r.rows[0] ? { data: r.rows[0].data, savedAt: Number(r.rows[0].saved_at) } : null };
+  },
+  'POST /api/save': async (body, user) => {
+    if (!user) throw new Fail('Please log in again.', 401);
+    const data = String(body.data || ''), at = Math.floor(Number(body.savedAt) || Date.now());
+    if (data.length < 10 || data.length > 600000) throw new Fail('That save is too big.');
+    try { const d = JSON.parse(data); if (!d || typeof d !== 'object' || !Array.isArray(d.unlocked)) throw 0; } catch (e) { throw new Fail('That save looks broken.'); }
+    await db.query(`INSERT INTO vs_saves(user_id, data, saved_at, updated) VALUES ($1, $2, $3, now())
+      ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, saved_at = EXCLUDED.saved_at, updated = now()`, [user.id, data, at]);
+    return { ok: true, savedAt: at };
+  },
   'GET /api/leaderboard': async () => {
     const d = await db.query('SELECT username, def_rating AS r, def_w AS w, def_l AS l FROM vs_users WHERE def_w + def_l > 0 ORDER BY def_rating DESC, def_w DESC LIMIT 15');
     const v = await db.query('SELECT username, vir_rating AS r, vir_w AS w, vir_l AS l FROM vs_users WHERE vir_w + vir_l > 0 ORDER BY vir_rating DESC, vir_w DESC LIMIT 15');
@@ -102,7 +122,7 @@ const routes = {
 };
 
 function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
-function readBody(req) { return new Promise((res, rej) => { let d = ''; req.on('data', c => { d += c; if (d.length > 1e4) req.destroy(); }); req.on('end', () => { try { res(d ? JSON.parse(d) : {}); } catch (e) { rej(new Fail('Bad request')); } }); }); }
+function readBody(req, max = 1e4) { return new Promise((res, rej) => { let d = ''; req.on('data', c => { d += c; if (d.length > max) req.destroy(); }); req.on('end', () => { try { res(d ? JSON.parse(d) : {}); } catch (e) { rej(new Fail('Bad request')); } }); }); }
 const rate = new Map();
 let indexCache = null;
 
@@ -122,7 +142,7 @@ const server = http.createServer(async (req, res) => {
     if (rl.n > 40) throw new Fail('Slow down a little!', 429);
     const token = (req.headers.authorization || '').replace(/^Bearer /, '');
     const user = token ? await userFromToken(token) : null;
-    const body = req.method === 'POST' ? await readBody(req) : {};
+    const body = req.method === 'POST' ? await readBody(req, url.pathname === '/api/save' ? 700000 : 1e4) : {};
     json(res, 200, await r(body, user, token));
   } catch (e) {
     if (e instanceof Fail) json(res, e.status, { error: e.message });
