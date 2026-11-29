@@ -256,9 +256,7 @@ function onMessage(u, ws, raw) {
     case 'create': createRoom(u, m).catch(e => console.error(e)); break;
     case 'join': joinRoom(u, m).catch(e => console.error(e)); break;
     case 'leave': leaveRoom(u.id, 'left'); send(u.id, { t: 'left' }); break;
-    case 'swap':
-      if (R && R.state === 'lobby' && R.host === u.id) { for (const p of R.players) { p.role = p.role === 'def' ? 'vir' : 'def'; p.ready = false; } pushRoom(R); }
-      break;
+    // sides are locked once a room is made (no swapping)
     case 'map':
       if (R && R.state === 'lobby' && R.host === u.id && MAPS.includes(m.map) && m.map !== R.map) { R.map = m.map; for (const p of R.players) p.ready = false; pushRoom(R); }
       break;
