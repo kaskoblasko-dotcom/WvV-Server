@@ -6265,8 +6265,8 @@ const Game = {
     // abilities
     if (v.retractT > 0) v.retractT -= dt;
     if (v.vortex) { if (!V.hot) v.slowT = Math.max(v.slowT, 0.2); }
-    if (V.hidden) { v.hatch += dt / 6; if (v.hatch >= 1) { for (const dx of [-12, 14]) { const b = this.spawnVirus('bogling', v.row, v.x + dx); b.flash = 1; } Sfx.play('pop'); v.hatched = true; v.dying = 0.001; } return; }
-    if (V.eggs) { v.abT -= dt; if (v.abT <= 0) { v.abT = 8; const e = this.spawnVirus('egg', v.row, v.x + 34); e.hiddenTarget = true; Sfx.play('pop'); } }
+    if (V.hidden) { v.hatch += dt / (this.mode === 'versus' ? 9 : 6); if (v.hatch >= 1) { for (const dx of (this.mode === 'versus' ? [0] : [-12, 14])) { const b = this.spawnVirus('bogling', v.row, v.x + dx); b.flash = 1; } Sfx.play('pop'); v.hatched = true; v.dying = 0.001; } return; }
+    if (V.eggs && !(this.mode === 'versus' && (v.eggsLaid || 0) >= 3)) { v.abT -= dt; if (v.abT <= 0) { v.abT = this.mode === 'versus' ? 12 : 8; v.eggsLaid = (v.eggsLaid || 0) + 1; const e = this.spawnVirus('egg', v.row, v.x + 34); e.hiddenTarget = true; Sfx.play('pop'); } }
     if (V.stun) { v.zapT -= dt; if (v.zapT <= 0) { v.zapT = 6; const t = this.defs.filter(d => d.row === v.row && d.x < v.x && v.x - d.x < 420 && !DEFENDERS[d.type].instant).sort((a, b) => b.x - a.x)[0]; if (t && v.x < 1240) { t.stunT = 3; this.bolts.push({ pts: [[v.x - 26, v.y - 22], [t.x, t.y - 40]], t: 0.3, max: 0.3 }); Sfx.play('zap'); } } }
     if (V.revive) { v.abT -= dt; v.casting = v.abT < 0.6 && v.abT > 0; if (v.abT <= 0) { v.abT = 9; if (v.revives < 3) { const c = this.recentDead.filter(r => this.time - r.t < 15 && Math.abs(r.row - v.row) <= 1 && Math.abs(r.x - v.x) < 260).pop(); if (c) { this.recentDead.splice(this.recentDead.indexOf(c), 1); const n = this.spawnVirus(c.type, c.row, c.x); n.flash = 1; v.revives++; this.floatText('RISE!', c.x, rowY(c.row) - 90, '#9cff6a', 20); Sfx.play('roar'); for (let i = 0; i < 16; i++) this.part('spark', c.x, rowY(c.row) - 30, rnd(-80, 80), rnd(-160, -20), '#9cff6a', rnd(2, 4), 0.6, 0); } } } }
     if (V.tongue || v.type === 'croakus') {
@@ -7559,9 +7559,11 @@ const VS = {
     marsh: { env: 'marsh', name: 'Toxic Marsh', music: 'bog', sludge: [2, 3] }
   }
 };
-function vPrice(t) { if (VS.BOSSES.includes(t)) return t === 'croakus' ? 1000 : 900; return Math.max(15, Math.round(VIRUSES[t].cost * 5) * 5); }
-function vCd(t) { if (VS.BOSSES.includes(t)) return 100; return Math.round((2 + VIRUSES[t].cost * 1.6) * 10) / 10; }
-function vStartCd(t) { if (VS.BOSSES.includes(t)) return 120; const c = VIRUSES[t].cost; return c >= 6 ? 20 : c >= 4 ? 8 : 0; }
+// big viruses get a bulk discount (cost^0.8) so they are worth saving up for
+const VS_PRICE = { croakus: 800, blobfather: 700, spawnmother: 200 };
+function vPrice(t) { if (VS_PRICE[t]) return VS_PRICE[t]; return Math.max(15, Math.round(25 * Math.pow(VIRUSES[t].cost, 0.8) / 5) * 5); }
+function vCd(t) { if (VS.BOSSES.includes(t)) return 90; if (t === 'spawnmother') return 25; return Math.round((2 + Math.pow(VIRUSES[t].cost, 0.8) * 1.6) * 10) / 10; }
+function vStartCd(t) { if (VS.BOSSES.includes(t)) return 120; if (t === 'spawnmother') return 30; const c = VIRUSES[t].cost; return c >= 6 ? 12 : c >= 4 ? 5 : 0; }
 function vsVirusList(map) {
   const sl = (VS.MAPS[map] || VS.MAPS.beach).sludge.length;
   return (typeof VIRUS_ORDER !== 'undefined' ? VIRUS_ORDER : Object.keys(VIRUSES)).filter(t => VIRUSES[t] && !VIRUSES[t].hidden && !VIRUSES[t].bigBoss && (!VIRUSES[t].swim || sl));
@@ -7666,7 +7668,7 @@ const Versus = {
     this.box(`<h2>Hi, ${esc(u.name)}!</h2>
       <div class="vsstats">${this.statLine('def')}${this.statLine('vir')}</div>
       <div class="vssplit">
-        <div class="vscol"><h3>Make a room</h3><p class="vsp small">Pick your side, then send the room code to a friend.</p>
+        <div class="vscol"><h3>Make a room</h3><p class="vsp small">Pick your side (it stays locked for the room), then send the code to a friend.</p>
           <div class="vsroles"><button class="btn small" data-role="def">DEFENDERS</button><button class="btn small" data-role="vir">VIRUSES</button><button class="btn small" data-role="random">RANDOM</button></div>
           <button class="btn green" id="vsCreate">CREATE ROOM</button></div>
         <div class="vscol"><h3>Join a room</h3><p class="vsp small">Type the 4-letter code your friend sent you.</p>
@@ -7711,8 +7713,8 @@ const Versus = {
       <div class="vsslots">${slot(meP)}<div class="vsvs">VS</div>${slot(opp)}</div>
       <div class="vsmaps" id="vsMaps"></div>
       <div class="vserr" id="vsErr"></div>
-      <div class="row">${meP && meP.ready ? '<button class="btn small" id="vsUnready">CHANGE TEAM</button>' : `<button class="btn green" id="vsPick"${opp ? '' : ' disabled'}>PICK YOUR ${meP && meP.role === 'def' ? 'DEFENDERS' : 'VIRUSES'}</button>`}${host ? '<button class="btn small gold" id="vsSwap">SWAP SIDES</button>' : ''}<button class="btn small red" id="vsLeave">LEAVE ROOM</button></div>
-      <div class="vsp small">${!opp ? 'The match starts when both players have picked a team.' : host ? 'You are the host: you choose the map and can swap sides.' : 'The host chooses the map and can swap sides.'}</div>`, () => {
+      <div class="row">${meP && meP.ready ? '<button class="btn small" id="vsUnready">CHANGE TEAM</button>' : `<button class="btn green" id="vsPick"${opp ? '' : ' disabled'}>PICK YOUR ${meP && meP.role === 'def' ? 'DEFENDERS' : 'VIRUSES'}</button>`}<button class="btn small red" id="vsLeave">LEAVE ROOM</button></div>
+      <div class="vsp small">${!opp ? 'The match starts when both players have picked a team.' : (host ? 'You are the host, so you choose the map. ' : 'The host chooses the map. ') + 'Sides are locked for this room: make a new room to play the other side.'}</div>`, () => {
       const maps = $('vsMaps');
       for (const k in VS.MAPS) {
         const m = VS.MAPS[k], d = document.createElement('div'); d.className = 'vsmap' + (R.map === k ? ' sel' : '') + (host ? '' : ' ro');
@@ -7723,7 +7725,6 @@ const Versus = {
       $('vsCopy').onclick = () => { Sfx.play('click'); try { navigator.clipboard.writeText(R.code); UI.toast('Room code copied!'); } catch (e) { UI.toast('Room code: ' + R.code); } };
       const pk = $('vsPick'); if (pk) pk.onclick = () => { Sfx.play('click'); this.openPick(); };
       const ur = $('vsUnready'); if (ur) ur.onclick = () => { Sfx.play('click'); Net.send({ t: 'unready' }); };
-      const sw = $('vsSwap'); if (sw) sw.onclick = () => { Sfx.play('click'); Net.send({ t: 'swap' }); };
       $('vsLeave').onclick = () => { Sfx.play('click'); Net.send({ t: 'leave' }); this.room = null; this.renderHome(); };
     });
   },
@@ -7758,7 +7759,7 @@ const Versus = {
     for (const t of list) {
       const used = UI.seedPick.includes(t), d = document.createElement('div'); d.className = 'stile' + (used ? ' used' : '');
       if (isDef) { const D = DEFENDERS[t]; d.title = `${D.name}: ${D.role}`; d.insertAdjacentHTML('beforeend', `<div class="rbar" style="background:${RARITY[D.rarity].color}"></div>`); }
-      else { const V = VIRUSES[t]; d.title = `${V.name}${V.swim ? ' (sludge lanes only)' : ''}${VS.BOSSES.includes(t) ? ' (boss: one at a time, ready after 2:00)' : ''}`; d.insertAdjacentHTML('beforeend', `<div class="rbar" style="background:${VS.BOSSES.includes(t) ? '#e8423c' : '#7fe04f'}"></div>`); }
+      else { const V = VIRUSES[t]; d.title = `${V.name}${V.swim ? ' (sludge lanes only)' : ''}${VS.BOSSES.includes(t) ? ' (boss: one at a time, ready after 2:00)' : ''}${t === 'spawnmother' ? ' (Versus: lays up to 3 eggs, each hatches 1 Bogling)' : ''}`; d.insertAdjacentHTML('beforeend', `<div class="rbar" style="background:${VS.BOSSES.includes(t) ? '#e8423c' : '#7fe04f'}"></div>`); }
       d.appendChild(portrait(kind, t, 84, 82));
       d.insertAdjacentHTML('beforeend', `<div class="cost${isDef ? '' : ' goo'}">${cost(t)}</div>`);
       d.onclick = () => {
